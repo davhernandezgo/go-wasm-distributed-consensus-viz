@@ -1,0 +1,20 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+coverage/
+*.out
+*.wasm
+
+# Go Wasm generated runtime & binaries
+public/raft.wasm
+public/wasm_exec.js
+bin/
+
+# Environment & Editor Files
+.env
+.env.*
+!.env.example
+.DS_Store
+*.swp
+.idea/
+.vscode/

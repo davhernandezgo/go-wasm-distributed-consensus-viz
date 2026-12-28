@@ -1,0 +1,159 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scaffold-verify:
+    name: Scaffold Hygiene Check
+    runs-on: ubuntu-latest
+    outputs:
+      has_go_mod: ${{ steps.check.outputs.has_go_mod }}
+      has_package_json: ${{ steps.check.outputs.has_package_json }}
+      has_dockerfile: ${{ steps.check.outputs.has_dockerfile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect repository readiness
+        id: check
+        run: |
+          test -f LICENSE
+          test -f .gitignore
+          test -f .github/PULL_REQUEST_TEMPLATE.md
+          if [ -f go.mod ]; then
+            echo "has_go_mod=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_go_mod=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f package.json ]; then
+            echo "has_package_json=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_package_json=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f Dockerfile ]; then
+            echo "has_dockerfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerfile=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  go-core-and-wasm:
+    name: Go Lint, Race Tests, Coverage & Wasm Build
+    needs: scaffold-verify
+    if: needs.scaffold-verify.outputs.has_go_mod == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet (native & js/wasm)
+        run: |
+          go vet ./...
+          GOOS=js GOARCH=wasm go vet ./cmd/wasm/...
+
+      - name: Run Go Unit & Invariant Tests with Race Detector & Coverage
+        run: |
+          go test -v -race -covermode=atomic -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+      - name: Build Native CLI & Compile Raft Engine to WebAssembly
+        run: |
+          go build ./...
+          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o public/raft.wasm ./cmd/wasm
+          test -s public/raft.wasm
+          go run ./cmd/cli -scenario split-brain -ticks 260 > /dev/null
+
+      - name: Upload Go Coverage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage-report
+          path: coverage.out
+
+  web-lint-typecheck-test:
+    name: TypeScript Lint, Strict Typecheck & Vitest Coverage
+    needs: scaffold-verify
+    if: needs.scaffold-verify.outputs.has_package_json == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run Strict TypeScript Check
+        run: npm run typecheck
+
+      - name: Run Vitest Suite with Coverage
+        run: npm run test:coverage
+
+  build-and-docker:
+    name: Production Vite + Wasm Build & Docker Verification
+    needs: [go-core-and-wasm, web-lint-typecheck-test, scaffold-verify]
+    if: needs.scaffold-verify.outputs.has_go_mod == 'true' && needs.scaffold-verify.outputs.has_package_json == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Go Wasm Bundle & Vite Production Assets
+        run: npm run build
+
+      - name: Verify Docker Multi-Stage Build
+        if: needs.scaffold-verify.outputs.has_dockerfile == 'true'
+        run: docker build -t go-wasm-distributed-consensus-viz:ci .
