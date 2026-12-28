@@ -1,0 +1,30 @@
+{
+  "name": "go-wasm-distributed-consensus-viz",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive Raft Distributed Consensus Simulator written in Go, compiled to WebAssembly, and rendered at 60 FPS on HTML5 Canvas.",
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "predev": "npm run build:wasm",
+    "dev": "vite",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "npm run build:wasm && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.1",
+    "@tailwindcss/vite": "^4.1.4",
+    "@vitest/coverage-v8": "^3.1.2",
+    "eslint": "^9.25.1",
+    "globals": "^16.0.0",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.2"
+  }
+}

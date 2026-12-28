@@ -70,7 +70,7 @@ jobs:
 
       - name: Check gofmt
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(gofmt -l cmd internal)
           if [ -n "$unformatted" ]; then
             echo "Unformatted Go files:"
             echo "$unformatted"
@@ -79,17 +79,17 @@ jobs:
 
       - name: Run go vet (native & js/wasm)
         run: |
-          go vet ./...
+          go vet ./cmd/cli/... ./internal/...
           GOOS=js GOARCH=wasm go vet ./cmd/wasm/...
 
       - name: Run Go Unit & Invariant Tests with Race Detector & Coverage
         run: |
-          go test -v -race -covermode=atomic -coverprofile=coverage.out ./...
+          go test -v -race -covermode=atomic -coverprofile=coverage.out ./internal/...
           go tool cover -func=coverage.out | tail -n 1
 
       - name: Build Native CLI & Compile Raft Engine to WebAssembly
         run: |
-          go build ./...
+          go build ./cmd/cli/... ./internal/...
           GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o public/raft.wasm ./cmd/wasm
           test -s public/raft.wasm
           go run ./cmd/cli -scenario split-brain -ticks 260 > /dev/null
