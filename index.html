@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Raft Distributed Consensus Simulator · Go + WebAssembly + Canvas</title>
+  </head>
+  <body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+    <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+      <!-- Header -->
+      <header class="flex flex-col gap-4 border-b border-slate-800 pb-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div class="flex items-center gap-3">
+            <h1 class="text-2xl font-bold tracking-tight text-white">
+              Raft Distributed Consensus Simulator
+            </h1>
+            <span
+              id="wasm-status"
+              class="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-3 py-1 text-xs font-semibold text-cyan-300"
+            >
+              Initializing Go Wasm...
+            </span>
+          </div>
+          <p class="mt-1 text-sm text-slate-400">
+            Spec-faithful Raft state machine compiled from native Go to WebAssembly &amp; rendered at 60 FPS on HTML5 Canvas.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            id="btn-play-pause"
+            class="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition cursor-pointer"
+          >
+            Pause
+          </button>
+          <button
+            id="btn-step"
+            class="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
+          >
+            Step +1 Tick
+          </button>
+          <select
+            id="select-cluster-size"
+            class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200"
+            aria-label="Cluster size"
+          >
+            <option value="3">3 Nodes</option>
+            <option value="5" selected>5 Nodes</option>
+            <option value="7">7 Nodes</option>
+          </select>
+          <button
+            id="btn-reset"
+            class="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
+          >
+            Reset Cluster
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Telemetry Strip -->
+      <section class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <p class="text-[11px] font-medium uppercase tracking-wider text-slate-400">Logical Tick</p>
+          <p id="metric-tick" class="mt-1 font-mono text-xl font-bold text-white">0</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <p class="text-[11px] font-medium uppercase tracking-wider text-slate-400">Cluster Term</p>
+          <p id="metric-term" class="mt-1 font-mono text-xl font-bold text-cyan-300">Term 0</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <p class="text-[11px] font-medium uppercase tracking-wider text-slate-400">Active Leader</p>
+          <p id="metric-leader" class="mt-1 font-mono text-xl font-bold text-emerald-400">Electing...</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <p class="text-[11px] font-medium uppercase tracking-wider text-slate-400">Committed Index</p>
+          <p id="metric-committed" class="mt-1 font-mono text-xl font-bold text-amber-300">0</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <p class="text-[11px] font-medium uppercase tracking-wider text-slate-400">RPC Sent / Dropped</p>
+          <p id="metric-packets" class="mt-1 font-mono text-xl font-bold text-slate-200">0 / 0</p>
+        </div>
+      </section>
+
+      <!-- Main Workspace -->
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <!-- 60 FPS Canvas & Node Inspector -->
+        <div class="lg:col-span-7 space-y-4">
+          <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 shadow-xl">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <div class="flex flex-wrap items-center gap-3">
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-violet-400"></span>RequestVote</span>
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-cyan-400"></span>Heartbeat</span>
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>AppendEntries</span>
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>Committed</span>
+              </div>
+              <span class="font-mono text-[11px] text-slate-500">Click node to inspect</span>
+            </div>
+            <canvas id="raft-canvas" class="h-[460px] w-full rounded-xl bg-slate-950/90 cursor-pointer"></canvas>
+          </div>
+
+          <!-- Selected Node Actions -->
+          <div id="selected-node-panel" class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 opacity-60 transition">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p id="selected-node-title" class="text-xs font-medium text-slate-300">
+                Click any node on the Canvas to inspect or inject faults
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <button id="btn-node-crash" class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer">
+                  Crash Node
+                </button>
+                <button id="btn-node-election" class="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer">
+                  Force Election
+                </button>
+                <button id="btn-node-partition" class="rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 cursor-pointer">
+                  Isolate Node
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Control Plane & Safety Invariants -->
+        <div class="lg:col-span-5 space-y-4">
+          <!-- Client Command Proposal -->
+          <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 class="text-sm font-semibold text-white">Client State-Machine Proposal</h2>
+            <p class="mt-0.5 text-xs text-slate-400">
+              Proposes a replicated log command to the active Leader; commits on majority quorum.
+            </p>
+            <form id="form-propose" class="mt-3 flex gap-2">
+              <input
+                id="input-command"
+                type="text"
+                value="SET key_1=10"
+                class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-cyan-500 focus:outline-none"
+                placeholder="SET balance=100"
+              />
+              <button
+                type="submit"
+                class="rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-500 transition cursor-pointer"
+              >
+                Propose
+              </button>
+            </form>
+            <p id="proposal-feedback" class="mt-2 text-xs text-slate-500">Ready for client writes.</p>
+          </div>
+
+          <!-- Chaos & Network Fabric Controls -->
+          <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
+            <h2 class="text-sm font-semibold text-white">Chaos Engineering &amp; Network Fabric</h2>
+            <div class="grid grid-cols-3 gap-2">
+              <button id="btn-split-brain" class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer">
+                Split-Brain
+              </button>
+              <button id="btn-heal" class="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer">
+                Heal Mesh
+              </button>
+              <button id="btn-crash-leader" class="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer">
+                Crash Leader
+              </button>
+            </div>
+
+            <div class="space-y-2.5 text-xs">
+              <div>
+                <div class="flex justify-between text-slate-300">
+                  <span>Simulation Speed</span>
+                  <span id="label-speed" class="font-mono text-cyan-300">24 ticks/s</span>
+                </div>
+                <input id="input-speed" type="range" min="4" max="60" value="24" class="mt-1 w-full accent-cyan-500" />
+              </div>
+              <div>
+                <div class="flex justify-between text-slate-300">
+                  <span>Network Base Latency</span>
+                  <span id="label-latency" class="font-mono text-cyan-300">10 ticks</span>
+                </div>
+                <input id="input-latency" type="range" min="2" max="24" value="10" class="mt-1 w-full accent-cyan-500" />
+              </div>
+              <div>
+                <div class="flex justify-between text-slate-300">
+                  <span>Packet Drop Rate</span>
+                  <span id="label-drop" class="font-mono text-rose-300">0%</span>
+                </div>
+                <input id="input-drop" type="range" min="0" max="60" value="0" class="mt-1 w-full accent-rose-500" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Formal Safety Invariants -->
+          <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 class="text-sm font-semibold text-white mb-2.5">Formal Raft Safety Invariants</h2>
+            <div id="invariants-list" class="space-y-2"></div>
+          </div>
+
+          <!-- Event Trace -->
+          <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 class="text-sm font-semibold text-white mb-2">Live Consensus Event Trace</h2>
+            <div id="event-trace-list" class="max-h-40 overflow-y-auto pr-1"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Distributed Replicated Log Inspector -->
+      <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 overflow-x-auto">
+        <div class="mb-3 flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Replicated Log &amp; State Machine Inspector</h2>
+          <span class="text-xs text-slate-400">Green = Committed · Amber = Uncommitted Suffix</span>
+        </div>
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <th class="py-2 pr-3">Node</th>
+              <th class="py-2 pr-3">Role</th>
+              <th class="py-2 pr-3">Term</th>
+              <th class="py-2 pr-3">Commit</th>
+              <th class="py-2">Replicated Log Entries</th>
+            </tr>
+          </thead>
+          <tbody id="replicated-log-table"></tbody>
+        </table>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
